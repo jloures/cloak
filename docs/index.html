@@ -1,0 +1,1203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>cloak — real-time secrets redaction</title>
+<meta name="description" content="Real-time secrets redaction for logs and terminal output. 130+ patterns, entropy detection, zero config.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Space+Grotesk:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+
+:root {
+  --bg: #0a0a0c;
+  --bg-elevated: #111115;
+  --bg-card: #16161b;
+  --bg-terminal: #0c0c0e;
+  --border: #1e1e24;
+  --border-glow: #2a2a32;
+  --text: #c8c8d0;
+  --text-dim: #6b6b78;
+  --text-bright: #eeeef2;
+  --green: #3ddc84;
+  --green-dim: #2a9d5e;
+  --green-glow: rgba(61, 220, 132, 0.15);
+  --red: #ff4c6a;
+  --red-dim: rgba(255, 76, 106, 0.12);
+  --amber: #fbbf24;
+  --cyan: #22d3ee;
+  --purple: #a78bfa;
+  --mono: 'JetBrains Mono', 'IBM Plex Mono', monospace;
+  --sans: 'Space Grotesk', system-ui, sans-serif;
+}
+
+html { scroll-behavior: smooth; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  line-height: 1.6;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── Scanline overlay ── */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0, 0, 0, 0.03) 2px,
+    rgba(0, 0, 0, 0.03) 4px
+  );
+  pointer-events: none;
+  z-index: 9999;
+}
+
+/* ── Noise texture ── */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  opacity: 0.018;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)'/%3E%3C/svg%3E");
+  pointer-events: none;
+  z-index: 9998;
+}
+
+::selection {
+  background: var(--green);
+  color: var(--bg);
+}
+
+a { color: var(--green); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* ── Layout ── */
+.container {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+/* ── Navigation ── */
+nav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 100;
+  padding: 16px 0;
+  background: rgba(10, 10, 12, 0.85);
+  backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--border);
+}
+
+nav .container {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.nav-logo {
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 1.15rem;
+  color: var(--green);
+  letter-spacing: -0.02em;
+}
+
+.nav-logo span { color: var(--text-dim); font-weight: 400; }
+
+.nav-links {
+  display: flex;
+  gap: 28px;
+  list-style: none;
+}
+
+.nav-links a {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  letter-spacing: 0.03em;
+  transition: color 0.2s;
+}
+
+.nav-links a:hover {
+  color: var(--green);
+  text-decoration: none;
+}
+
+.nav-gh {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  transition: all 0.2s;
+}
+
+.nav-gh:hover {
+  border-color: var(--green-dim);
+  color: var(--green);
+  text-decoration: none;
+}
+
+.nav-gh svg { width: 16px; height: 16px; fill: currentColor; }
+
+/* ── Hero ── */
+.hero {
+  padding: 160px 0 80px;
+  position: relative;
+}
+
+.hero::before {
+  content: '';
+  position: absolute;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 600px;
+  height: 600px;
+  background: radial-gradient(circle, var(--green-glow) 0%, transparent 70%);
+  pointer-events: none;
+  opacity: 0.5;
+}
+
+.hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  background: var(--red-dim);
+  border: 1px solid rgba(255, 76, 106, 0.2);
+  border-radius: 100px;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--red);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin-bottom: 28px;
+  animation: fadeInUp 0.6s ease both;
+}
+
+.hero-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background: var(--red);
+  border-radius: 50%;
+  animation: pulse-dot 2s infinite;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+.hero h1 {
+  font-family: var(--mono);
+  font-size: clamp(2.8rem, 6vw, 4.5rem);
+  font-weight: 700;
+  color: var(--text-bright);
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+  margin-bottom: 20px;
+  animation: fadeInUp 0.6s ease 0.1s both;
+}
+
+.hero h1 em {
+  font-style: normal;
+  color: var(--green);
+  position: relative;
+}
+
+.hero-sub {
+  font-size: 1.15rem;
+  color: var(--text-dim);
+  max-width: 540px;
+  line-height: 1.7;
+  animation: fadeInUp 0.6s ease 0.2s both;
+}
+
+.hero-stats {
+  display: flex;
+  gap: 32px;
+  margin-top: 36px;
+  animation: fadeInUp 0.6s ease 0.3s both;
+}
+
+.hero-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hero-stat-value {
+  font-family: var(--mono);
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--green);
+}
+
+.hero-stat-label {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--text-dim);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.hero-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 36px;
+  animation: fadeInUp 0.6s ease 0.35s both;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 24px;
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s;
+  border: none;
+}
+
+.btn-primary {
+  background: var(--green);
+  color: var(--bg);
+}
+
+.btn-primary:hover {
+  background: #4de894;
+  text-decoration: none;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 24px var(--green-glow);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+}
+
+.btn-ghost:hover {
+  border-color: var(--border-glow);
+  color: var(--text);
+  text-decoration: none;
+}
+
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ── Terminal Demo ── */
+.terminal-section {
+  padding: 40px 0 100px;
+}
+
+.terminal {
+  background: var(--bg-terminal);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow:
+    0 0 0 1px rgba(255,255,255,0.02),
+    0 20px 60px rgba(0,0,0,0.5),
+    0 0 80px var(--green-glow);
+  animation: fadeInUp 0.6s ease 0.4s both;
+}
+
+.terminal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 18px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+.terminal-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+
+.terminal-dot:nth-child(1) { background: #ff5f57; }
+.terminal-dot:nth-child(2) { background: #febc2e; }
+.terminal-dot:nth-child(3) { background: #28c840; }
+
+.terminal-title {
+  flex: 1;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--text-dim);
+  letter-spacing: 0.03em;
+}
+
+.terminal-body {
+  padding: 20px 22px;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  line-height: 1.9;
+  min-height: 320px;
+  position: relative;
+}
+
+.term-line {
+  opacity: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.term-line.visible { animation: termLine 0.3s ease forwards; }
+
+@keyframes termLine {
+  from { opacity: 0; transform: translateX(-4px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.term-prompt { color: var(--green); }
+.term-cmd { color: var(--text-bright); }
+.term-dim { color: var(--text-dim); }
+.term-time { color: #555568; }
+.term-secret { color: var(--text-dim); text-decoration: line-through; opacity: 0.3; }
+
+.term-redacted {
+  color: var(--red);
+  background: var(--red-dim);
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-weight: 500;
+  font-size: 0.78rem;
+}
+
+.term-cursor {
+  display: inline-block;
+  width: 8px;
+  height: 16px;
+  background: var(--green);
+  animation: blink 1s step-end infinite;
+  vertical-align: text-bottom;
+  margin-left: 2px;
+}
+
+@keyframes blink {
+  50% { opacity: 0; }
+}
+
+/* ── Features ── */
+.features {
+  padding: 100px 0;
+}
+
+.section-label {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--green-dim);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-bottom: 12px;
+}
+
+.section-title {
+  font-family: var(--mono);
+  font-size: clamp(1.6rem, 3vw, 2.2rem);
+  font-weight: 700;
+  color: var(--text-bright);
+  letter-spacing: -0.03em;
+  margin-bottom: 56px;
+}
+
+.features-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.feature-card {
+  padding: 28px 24px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  transition: all 0.3s;
+  position: relative;
+  overflow: hidden;
+}
+
+.feature-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--green-dim), transparent);
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+
+.feature-card:hover {
+  border-color: var(--border-glow);
+  transform: translateY(-2px);
+}
+
+.feature-card:hover::before { opacity: 1; }
+
+.feature-icon {
+  font-size: 1.5rem;
+  margin-bottom: 16px;
+  display: block;
+}
+
+.feature-card h3 {
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text-bright);
+  margin-bottom: 8px;
+}
+
+.feature-card p {
+  font-size: 0.85rem;
+  color: var(--text-dim);
+  line-height: 1.6;
+}
+
+.feature-tag {
+  display: inline-block;
+  margin-top: 14px;
+  padding: 3px 10px;
+  background: rgba(61, 220, 132, 0.08);
+  border: 1px solid rgba(61, 220, 132, 0.15);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  color: var(--green);
+  letter-spacing: 0.03em;
+}
+
+/* ── Patterns section ── */
+.patterns {
+  padding: 100px 0;
+  border-top: 1px solid var(--border);
+}
+
+.patterns-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.pattern-group {
+  padding: 22px 20px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.pattern-group-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.pattern-group-icon {
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  font-size: 0.9rem;
+}
+
+.pattern-group h3 {
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+
+.pattern-group h3 span {
+  font-weight: 400;
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  margin-left: 4px;
+}
+
+.pattern-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pattern-tag {
+  padding: 2px 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  color: var(--text-dim);
+  letter-spacing: 0.02em;
+}
+
+/* ── Code examples ── */
+.code-section {
+  padding: 100px 0;
+  border-top: 1px solid var(--border);
+}
+
+.code-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+
+@media (max-width: 768px) {
+  .code-grid { grid-template-columns: 1fr; }
+}
+
+.code-block {
+  background: var(--bg-terminal);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.code-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+.code-block-title {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--text-dim);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.code-block-lang {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  padding: 2px 8px;
+  background: rgba(61, 220, 132, 0.08);
+  color: var(--green-dim);
+  border-radius: 4px;
+}
+
+.code-block pre {
+  padding: 20px 22px;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  line-height: 1.8;
+  overflow-x: auto;
+  color: var(--text);
+}
+
+.code-block .kw { color: var(--purple); }
+.code-block .fn { color: var(--cyan); }
+.code-block .str { color: var(--green); }
+.code-block .cmt { color: #555568; font-style: italic; }
+.code-block .mac { color: var(--amber); }
+.code-block .sym { color: var(--text-dim); }
+.code-block .pr { color: var(--green); }
+.code-block .cmd { color: var(--text-bright); }
+
+/* ── Install ── */
+.install {
+  padding: 100px 0;
+  border-top: 1px solid var(--border);
+}
+
+.install-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.install-card {
+  padding: 28px 24px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.install-card h3 {
+  font-family: var(--mono);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-bright);
+  margin-bottom: 6px;
+}
+
+.install-card p {
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  margin-bottom: 18px;
+}
+
+.install-cmd {
+  display: flex;
+  align-items: center;
+  background: var(--bg-terminal);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px 16px;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  gap: 10px;
+}
+
+.install-cmd .prompt {
+  color: var(--green-dim);
+  user-select: none;
+}
+
+.install-cmd code {
+  color: var(--text-bright);
+  flex: 1;
+}
+
+.install-cmd button {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 4px;
+  transition: color 0.2s;
+  font-size: 0.9rem;
+}
+
+.install-cmd button:hover { color: var(--green); }
+
+/* ── Footer ── */
+footer {
+  padding: 40px 0;
+  border-top: 1px solid var(--border);
+}
+
+footer .container {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+footer p {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+footer a { color: var(--text-dim); }
+footer a:hover { color: var(--green); }
+
+/* ── Scroll animations ── */
+.reveal {
+  opacity: 0;
+  transform: translateY(20px);
+  transition: all 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.reveal.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* ── Mobile ── */
+@media (max-width: 640px) {
+  .nav-links { display: none; }
+  .hero { padding: 120px 0 60px; }
+  .hero-stats { flex-wrap: wrap; gap: 20px; }
+  .features-grid { grid-template-columns: 1fr; }
+  .patterns-grid { grid-template-columns: 1fr; }
+  .hero-actions { flex-direction: column; }
+}
+</style>
+</head>
+<body>
+
+<!-- Navigation -->
+<nav>
+  <div class="container">
+    <div class="nav-logo">cloak <span>v0.1.0</span></div>
+    <ul class="nav-links">
+      <li><a href="#features">Features</a></li>
+      <li><a href="#patterns">Patterns</a></li>
+      <li><a href="#usage">Usage</a></li>
+      <li><a href="#install">Install</a></li>
+    </ul>
+    <a href="https://github.com/jloures/cloak" class="nav-gh" target="_blank" rel="noopener">
+      <svg viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      GitHub
+    </a>
+  </div>
+</nav>
+
+<!-- Hero -->
+<section class="hero">
+  <div class="container">
+    <div class="hero-badge">secrets detected &mdash; redacting in real-time</div>
+    <h1><em>cloak</em><br>secrets never<br>hit your logs.</h1>
+    <p class="hero-sub">
+      A Rust CLI and library that redacts secrets from any text stream in real-time.
+      Pipe your app output through cloak and sleep soundly.
+    </p>
+    <div class="hero-stats">
+      <div class="hero-stat">
+        <span class="hero-stat-value">130+</span>
+        <span class="hero-stat-label">Detection patterns</span>
+      </div>
+      <div class="hero-stat">
+        <span class="hero-stat-value">&lt;1ms</span>
+        <span class="hero-stat-label">Per line latency</span>
+      </div>
+      <div class="hero-stat">
+        <span class="hero-stat-value">0</span>
+        <span class="hero-stat-label">Config required</span>
+      </div>
+    </div>
+    <div class="hero-actions">
+      <a href="#install" class="btn btn-primary">cargo install cloak</a>
+      <a href="#usage" class="btn btn-ghost">See examples</a>
+    </div>
+  </div>
+</section>
+
+<!-- Terminal Demo -->
+<section class="terminal-section">
+  <div class="container">
+    <div class="terminal">
+      <div class="terminal-bar">
+        <div class="terminal-dot"></div>
+        <div class="terminal-dot"></div>
+        <div class="terminal-dot"></div>
+        <div class="terminal-title">my-app 2>&amp;1 | cloak --stats</div>
+      </div>
+      <div class="terminal-body" id="terminal-demo">
+        <!-- Lines injected by JS -->
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Features -->
+<section class="features" id="features">
+  <div class="container">
+    <div class="reveal">
+      <div class="section-label">// capabilities</div>
+      <h2 class="section-title">Built for paranoid engineers.</h2>
+    </div>
+    <div class="features-grid">
+      <div class="feature-card reveal">
+        <span class="feature-icon">&#x1F50D;</span>
+        <h3>130+ Patterns</h3>
+        <p>Regex-based detection for AWS keys, GitHub tokens, Stripe keys, JWTs, private keys, database URIs, and dozens more.</p>
+        <span class="feature-tag">always expanding</span>
+      </div>
+      <div class="feature-card reveal">
+        <span class="feature-icon">&#x1F9EE;</span>
+        <h3>Entropy Detection</h3>
+        <p>Shannon entropy analysis catches high-randomness strings that look like secrets but don't match known patterns.</p>
+        <span class="feature-tag">catches the unknown</span>
+      </div>
+      <div class="feature-card reveal">
+        <span class="feature-icon">&#x1F4E6;</span>
+        <h3>Pipe-Friendly CLI</h3>
+        <p>Line-buffered stdin/stdout processing. Drop it into any pipeline. Handles broken pipes gracefully.</p>
+        <span class="feature-tag">my-app | cloak</span>
+      </div>
+      <div class="feature-card reveal">
+        <span class="feature-icon">&#x1F4DA;</span>
+        <h3>Library API</h3>
+        <p>Use <code style="color:var(--green)">cloak::redact()</code> directly in your Rust code. Integrate into log formatters, middleware, or custom pipelines.</p>
+        <span class="feature-tag">use cloak::redact</span>
+      </div>
+      <div class="feature-card reveal">
+        <span class="feature-icon">&#x1F3F7;</span>
+        <h3>Labeled Output</h3>
+        <p>Every redaction includes a label like <code style="color:var(--red)">[REDACTED:aws-key]</code> so you know exactly what was caught.</p>
+        <span class="feature-tag">auditable</span>
+      </div>
+      <div class="feature-card reveal">
+        <span class="feature-icon">&#x1F6E1;</span>
+        <h3>PII Protection</h3>
+        <p>Opt-in redaction of emails, SSNs, phone numbers, credit cards, passport and license numbers.</p>
+        <span class="feature-tag">--pii flag</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Patterns -->
+<section class="patterns" id="patterns">
+  <div class="container">
+    <div class="reveal">
+      <div class="section-label">// detection coverage</div>
+      <h2 class="section-title">What it catches.</h2>
+    </div>
+    <div class="patterns-grid">
+      <div class="pattern-group reveal">
+        <div class="pattern-group-header">
+          <div class="pattern-group-icon" style="background:rgba(255,153,0,0.1)">&#x2601;</div>
+          <h3>Cloud Providers <span>24 patterns</span></h3>
+        </div>
+        <div class="pattern-tags">
+          <span class="pattern-tag">AWS access keys</span>
+          <span class="pattern-tag">AWS secret keys</span>
+          <span class="pattern-tag">AWS session tokens</span>
+          <span class="pattern-tag">GCP API keys</span>
+          <span class="pattern-tag">GCP service accounts</span>
+          <span class="pattern-tag">Azure storage keys</span>
+          <span class="pattern-tag">Azure SAS tokens</span>
+          <span class="pattern-tag">Firebase keys</span>
+          <span class="pattern-tag">S3 presigned URLs</span>
+          <span class="pattern-tag">ARNs</span>
+        </div>
+      </div>
+      <div class="pattern-group reveal">
+        <div class="pattern-group-header">
+          <div class="pattern-group-icon" style="background:rgba(110,84,148,0.15)">&#x1F511;</div>
+          <h3>Auth &amp; Tokens <span>15 patterns</span></h3>
+        </div>
+        <div class="pattern-tags">
+          <span class="pattern-tag">JWTs</span>
+          <span class="pattern-tag">Bearer tokens</span>
+          <span class="pattern-tag">Basic Auth</span>
+          <span class="pattern-tag">OAuth tokens</span>
+          <span class="pattern-tag">API keys</span>
+          <span class="pattern-tag">Session IDs</span>
+          <span class="pattern-tag">RSA private keys</span>
+          <span class="pattern-tag">EC private keys</span>
+          <span class="pattern-tag">OpenSSH keys</span>
+          <span class="pattern-tag">PGP keys</span>
+        </div>
+      </div>
+      <div class="pattern-group reveal">
+        <div class="pattern-group-header">
+          <div class="pattern-group-icon" style="background:rgba(61,220,132,0.1)">&#x1F4BB;</div>
+          <h3>Source Control &amp; CI <span>17 patterns</span></h3>
+        </div>
+        <div class="pattern-tags">
+          <span class="pattern-tag">GitHub PATs</span>
+          <span class="pattern-tag">GitHub OAuth</span>
+          <span class="pattern-tag">GitLab PATs</span>
+          <span class="pattern-tag">GitLab runners</span>
+          <span class="pattern-tag">CircleCI</span>
+          <span class="pattern-tag">Travis CI</span>
+          <span class="pattern-tag">Jenkins</span>
+          <span class="pattern-tag">npm tokens</span>
+          <span class="pattern-tag">PyPI tokens</span>
+          <span class="pattern-tag">RubyGems</span>
+        </div>
+      </div>
+      <div class="pattern-group reveal">
+        <div class="pattern-group-header">
+          <div class="pattern-group-icon" style="background:rgba(99,102,241,0.12)">&#x1F4B3;</div>
+          <h3>Payment &amp; Financial <span>8 patterns</span></h3>
+        </div>
+        <div class="pattern-tags">
+          <span class="pattern-tag">Stripe secret keys</span>
+          <span class="pattern-tag">Stripe test keys</span>
+          <span class="pattern-tag">Visa cards</span>
+          <span class="pattern-tag">Mastercard</span>
+          <span class="pattern-tag">Amex</span>
+          <span class="pattern-tag">Square tokens</span>
+          <span class="pattern-tag">PayPal/Braintree</span>
+        </div>
+      </div>
+      <div class="pattern-group reveal">
+        <div class="pattern-group-header">
+          <div class="pattern-group-icon" style="background:rgba(251,191,36,0.1)">&#x1F4E8;</div>
+          <h3>SaaS &amp; Communication <span>18 patterns</span></h3>
+        </div>
+        <div class="pattern-tags">
+          <span class="pattern-tag">Slack tokens</span>
+          <span class="pattern-tag">Slack webhooks</span>
+          <span class="pattern-tag">Discord bots</span>
+          <span class="pattern-tag">Telegram bots</span>
+          <span class="pattern-tag">SendGrid</span>
+          <span class="pattern-tag">Twilio</span>
+          <span class="pattern-tag">Mailchimp</span>
+          <span class="pattern-tag">OpenAI keys</span>
+          <span class="pattern-tag">Anthropic keys</span>
+          <span class="pattern-tag">HuggingFace</span>
+        </div>
+      </div>
+      <div class="pattern-group reveal">
+        <div class="pattern-group-header">
+          <div class="pattern-group-icon" style="background:rgba(34,211,238,0.1)">&#x1F5C4;</div>
+          <h3>Databases &amp; Infra <span>20 patterns</span></h3>
+        </div>
+        <div class="pattern-tags">
+          <span class="pattern-tag">PostgreSQL URIs</span>
+          <span class="pattern-tag">MySQL URIs</span>
+          <span class="pattern-tag">MongoDB URIs</span>
+          <span class="pattern-tag">Redis URIs</span>
+          <span class="pattern-tag">Vault tokens</span>
+          <span class="pattern-tag">Heroku</span>
+          <span class="pattern-tag">Datadog</span>
+          <span class="pattern-tag">Sentry DSNs</span>
+          <span class="pattern-tag">Cloudflare</span>
+          <span class="pattern-tag">Terraform</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Code Examples -->
+<section class="code-section" id="usage">
+  <div class="container">
+    <div class="reveal">
+      <div class="section-label">// usage</div>
+      <h2 class="section-title">Two lines to safety.</h2>
+    </div>
+    <div class="code-grid">
+      <div class="code-block reveal">
+        <div class="code-block-header">
+          <span class="code-block-title">CLI &mdash; pipe filter</span>
+          <span class="code-block-lang">bash</span>
+        </div>
+        <pre><span class="cmt"># Pipe any command through cloak</span>
+<span class="pr">$</span> <span class="cmd">my-app 2>&1 | cloak</span>
+
+<span class="cmt"># Redact a log file directly</span>
+<span class="pr">$</span> <span class="cmd">cloak access.log</span>
+
+<span class="cmt"># Enable PII redaction</span>
+<span class="pr">$</span> <span class="cmd">cat logs.txt | cloak --pii</span>
+
+<span class="cmt"># CI/CD: wrap your build</span>
+<span class="pr">$</span> <span class="cmd">make build 2>&1 | cloak --stats</span>
+
+<span class="cmt"># Patterns only, no entropy</span>
+<span class="pr">$</span> <span class="cmd">cloak --no-entropy < output.log</span></pre>
+      </div>
+      <div class="code-block reveal">
+        <div class="code-block-header">
+          <span class="code-block-title">Library &mdash; Rust API</span>
+          <span class="code-block-lang">rust</span>
+        </div>
+        <pre><span class="kw">use</span> cloak<span class="sym">::{</span>redact<span class="sym">,</span> redact_with_config<span class="sym">,</span> RedactConfig<span class="sym">};</span>
+
+<span class="kw">fn</span> <span class="fn">main</span><span class="sym">() {</span>
+    <span class="cmt">// Simple one-liner</span>
+    <span class="kw">let</span> safe <span class="sym">=</span> <span class="fn">redact</span><span class="sym">(</span><span class="str">"key: sk_live_abc123..."</span><span class="sym">);</span>
+
+    <span class="cmt">// With PII detection</span>
+    <span class="kw">let</span> config <span class="sym">=</span> RedactConfig <span class="sym">{</span>
+        pii<span class="sym">:</span> <span class="kw">true</span><span class="sym">,</span>
+        <span class="sym">..</span>Default<span class="sym">::</span><span class="fn">default</span><span class="sym">()</span>
+    <span class="sym">};</span>
+    <span class="kw">let</span> safe <span class="sym">=</span> <span class="fn">redact_with_config</span><span class="sym">(</span>&line<span class="sym">,</span> &config<span class="sym">);</span>
+
+    <span class="mac">println!</span><span class="sym">(</span><span class="str">"{}"</span><span class="sym">,</span> safe<span class="sym">);</span>
+<span class="sym">}</span></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Install -->
+<section class="install" id="install">
+  <div class="container">
+    <div class="reveal">
+      <div class="section-label">// install</div>
+      <h2 class="section-title">Get started in seconds.</h2>
+    </div>
+    <div class="install-options">
+      <div class="install-card reveal">
+        <h3>From source</h3>
+        <p>Clone and install locally. Requires Rust toolchain.</p>
+        <div class="install-cmd">
+          <span class="prompt">$</span>
+          <code>cargo install --path .</code>
+          <button onclick="copyCmd(this, 'cargo install --path .')" title="Copy">&#x1F4CB;</button>
+        </div>
+      </div>
+      <div class="install-card reveal">
+        <h3>From crates.io</h3>
+        <p>Install the latest published version directly.</p>
+        <div class="install-cmd">
+          <span class="prompt">$</span>
+          <code>cargo install cloak</code>
+          <button onclick="copyCmd(this, 'cargo install cloak')" title="Copy">&#x1F4CB;</button>
+        </div>
+      </div>
+      <div class="install-card reveal">
+        <h3>As a dependency</h3>
+        <p>Add to your Rust project's Cargo.toml.</p>
+        <div class="install-cmd">
+          <span class="prompt">$</span>
+          <code>cargo add cloak</code>
+          <button onclick="copyCmd(this, 'cargo add cloak')" title="Copy">&#x1F4CB;</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Footer -->
+<footer>
+  <div class="container">
+    <p><span style="color:var(--green)">cloak</span> &mdash; MIT Licensed</p>
+    <p><a href="https://github.com/jloures/cloak" target="_blank" rel="noopener">GitHub</a></p>
+  </div>
+</footer>
+
+<script>
+// ── Terminal animation ──
+const terminalLines = [
+  { type: 'prompt', text: '$ my-app 2>&1 | cloak --stats' },
+  { type: 'pause', ms: 600 },
+  { type: 'log', parts: [
+    { text: '[08:23:41] ', cls: 'term-time' },
+    { text: 'Connecting to ', cls: '' },
+    { text: '[REDACTED:postgres-uri]', cls: 'term-redacted' },
+  ]},
+  { type: 'log', parts: [
+    { text: '[08:23:41] ', cls: 'term-time' },
+    { text: 'Loading AWS credentials ', cls: '' },
+    { text: '[REDACTED:aws-access-key-id]', cls: 'term-redacted' },
+  ]},
+  { type: 'log', parts: [
+    { text: '[08:23:42] ', cls: 'term-time' },
+    { text: 'Stripe API key: ', cls: '' },
+    { text: '[REDACTED:stripe-secret-key]', cls: 'term-redacted' },
+  ]},
+  { type: 'log', parts: [
+    { text: '[08:23:42] ', cls: 'term-time' },
+    { text: 'JWT auth: ', cls: '' },
+    { text: '[REDACTED:jwt]', cls: 'term-redacted' },
+  ]},
+  { type: 'log', parts: [
+    { text: '[08:23:43] ', cls: 'term-time' },
+    { text: 'Slack webhook ', cls: '' },
+    { text: '[REDACTED:slack-webhook]', cls: 'term-redacted' },
+    { text: ' configured', cls: '' },
+  ]},
+  { type: 'log', parts: [
+    { text: '[08:23:43] ', cls: 'term-time' },
+    { text: 'GitHub PAT loaded ', cls: '' },
+    { text: '[REDACTED:github-pat-classic]', cls: 'term-redacted' },
+  ]},
+  { type: 'log', parts: [
+    { text: '[08:23:44] ', cls: 'term-time' },
+    { text: 'Unknown token detected ', cls: '' },
+    { text: '[REDACTED:high-entropy]', cls: 'term-redacted' },
+  ]},
+  { type: 'log', parts: [
+    { text: '[08:23:44] ', cls: 'term-time' },
+    { text: 'Private key ', cls: '' },
+    { text: '[REDACTED:private-key-rsa]', cls: 'term-redacted' },
+    { text: ' loaded from vault', cls: '' },
+  ]},
+  { type: 'pause', ms: 300 },
+  { type: 'log', parts: [
+    { text: '', cls: '' },
+  ]},
+  { type: 'stats', text: 'cloak: processed 8 lines, 8 contained secrets' },
+  { type: 'prompt-idle', text: '$ ' },
+];
+
+async function runTerminal() {
+  const container = document.getElementById('terminal-demo');
+  container.innerHTML = '';
+
+  for (const line of terminalLines) {
+    if (line.type === 'pause') {
+      await sleep(line.ms);
+      continue;
+    }
+
+    const el = document.createElement('div');
+    el.className = 'term-line';
+
+    if (line.type === 'prompt') {
+      el.innerHTML = `<span class="term-prompt">$ </span><span class="term-cmd">${escHtml(line.text.slice(2))}</span>`;
+    } else if (line.type === 'prompt-idle') {
+      el.innerHTML = `<span class="term-prompt">${escHtml(line.text)}</span><span class="term-cursor"></span>`;
+    } else if (line.type === 'stats') {
+      el.innerHTML = `<span class="term-dim">${escHtml(line.text)}</span>`;
+    } else if (line.type === 'log') {
+      el.innerHTML = line.parts.map(p =>
+        p.cls ? `<span class="${p.cls}">${escHtml(p.text)}</span>` : escHtml(p.text)
+      ).join('');
+    }
+
+    container.appendChild(el);
+    await sleep(40);
+    el.classList.add('visible');
+    await sleep(line.type === 'prompt' ? 500 : 120);
+  }
+}
+
+function escHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function sleep(ms) {
+  return new Promise(r => setTimeout(r, ms));
+}
+
+// ── Scroll reveal ──
+const observer = new IntersectionObserver((entries) => {
+  entries.forEach(entry => {
+    if (entry.isIntersecting) {
+      entry.target.classList.add('visible');
+      observer.unobserve(entry.target);
+    }
+  });
+}, { threshold: 0.1, rootMargin: '0px 0px -40px 0px' });
+
+document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
+
+// ── Copy button ──
+function copyCmd(btn, text) {
+  navigator.clipboard.writeText(text).then(() => {
+    const orig = btn.innerHTML;
+    btn.innerHTML = '&#x2705;';
+    setTimeout(() => btn.innerHTML = orig, 1500);
+  });
+}
+
+// ── Start terminal when visible ──
+let termStarted = false;
+const termObserver = new IntersectionObserver((entries) => {
+  if (entries[0].isIntersecting && !termStarted) {
+    termStarted = true;
+    runTerminal();
+    termObserver.disconnect();
+  }
+}, { threshold: 0.3 });
+
+termObserver.observe(document.querySelector('.terminal'));
+</script>
+</body>
+</html>
